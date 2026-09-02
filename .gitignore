@@ -29,3 +29,6 @@ Thumbs.db
 
 # Image picker state (lives inside images/, extra belt)
 **/.image_picker_state.json
+
+# Claude Code local config
+.claude/

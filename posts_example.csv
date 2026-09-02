@@ -1,0 +1,7 @@
+platform,datetime,caption,image_path,status
+x,2026-09-05 09:00,Good morning! Text-only post on X.,,pending
+x,2026-09-05 12:30,Check out this photo,auto,pending
+x,2026-09-05 18:00,,auto,pending
+x,2026-09-05 20:00,Using a specific image not from the folder,images/special_photo.jpg,pending
+bluesky,2026-09-05 09:15,Good morning from Bluesky - text only,,pending
+bluesky,2026-09-05 13:00,With an image this time,auto,pending

@@ -1,0 +1,31 @@
+# Local data — never push these
+chrome_profile/
+posts.csv
+run.log
+error_row_*.png
+output.txt
+
+# Personal images; keep the folder itself
+images/*
+!images/.gitkeep
+
+# Keep the example CSV
+!posts_example.csv
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+env/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.zip
+
+# Image picker state (lives inside images/, extra belt)
+**/.image_picker_state.json

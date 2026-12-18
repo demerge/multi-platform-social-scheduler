@@ -1,20 +1,10 @@
 """
 Scaffolding for platforms not wired up yet.
 
-FACEBOOK PAGE (Graph API - recommended, supports native scheduling):
-    - Create a Meta Developer app: https://developers.facebook.com/apps
-    - Get a long-lived Page Access Token with pages_manage_posts permission
-    - POST to https://graph.facebook.com/{page-id}/feed with:
-        message=<caption>, scheduled_publish_time=<unix timestamp>, published=false
-    - For an image post, first upload via /{page-id}/photos with published=false
-      to get a media_fbid, then attach it to the /feed post.
-
-INSTAGRAM (Business/Creator account linked to a FB Page, via Graph API):
-    - Same Meta Developer app as Facebook
-    - Two-step publish: POST /{ig-user-id}/media (image_url + caption) to create
-      a container, then POST /{ig-user-id}/media_publish with the container id.
-    - Native scheduling support is limited - most workflows run this script on a
-      timer (like the Bluesky adapter) rather than relying on scheduled_publish_time.
+Facebook Page and Instagram professional accounts are implemented in
+facebook_adapter.py / instagram_adapter.py (Graph API).
+LinkedIn is implemented in linkedin_adapter.py (browser, native scheduler,
+text and up to 20 images per post).
 
 THREADS (Meta):
     - Threads API exists but is newer and more limited than the Graph API above.

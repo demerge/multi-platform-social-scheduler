@@ -16,46 +16,17 @@ MONTH_NAMES = {
 11: "November",
 12: "December"
 }
-
-def safe_click(page, locator, timeout=10000, description=""):
-    """
-    Safely click a locator.
-
-    If an overlay temporarily intercepts the click, wait and retry.
-    """
-
-    try:
-        locator.click(timeout=timeout)
-
-    except Exception as e:
-
-        if "strict mode violation" in str(e):
-            raise RuntimeError(
-                f"Locator for '{description}' matches multiple elements. "
-                f"Original error: {e}"
-            )
-
-        print(
-            f"    ⚠️ Normal click failed for "
-            f"'{description or 'unknown element'}'."
-        )
-
-        print("    🔄 Waiting and retrying with force...")
-
-        page.wait_for_timeout(700)
-
-        try:
-            locator.click(timeout=timeout, force=True)
-
-        except Exception:
-
-            print(
-                f"    ⚠️ Force click failed for '{description}'. "
-                f"Trying JavaScript click..."
-            )
-
-            locator.dispatch_event("click")
-
+WEEKDAY_NAMES = (
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+    "Sunday",
+)
+COMPOSE_DIALOG_NAME = "Create post"
+COMPOSER_NAME = "What's happening?"
 
 def parse_datetime(dt_str):
     """
@@ -91,102 +62,277 @@ def parse_datetime(dt_str):
     )
 
 
-def get_compose_dialog(page):
-    """
-    Find the real X compose popup.
+def _wait_for_visible_time_input(compose_dialog, page, timeout_ms=20000):
+    selector = 'input[type="time"][aria-label="Enter a time"]'
+    deadline = time.monotonic() + timeout_ms / 1000
 
-    X also has an inline 'What's happening?' box on the home page,
-    so we specifically look for a dialog containing the tweet textarea.
-    """
+    while True:
+        dialog_inputs = compose_dialog.locator(selector)
+        visible_dialog_inputs = [
+            dialog_inputs.nth(index)
+            for index in range(dialog_inputs.count())
+            if dialog_inputs.nth(index).is_visible()
+        ]
+        if len(visible_dialog_inputs) == 1:
+            return visible_dialog_inputs[0]
+        if len(visible_dialog_inputs) > 1:
+            raise RuntimeError(
+                "X's compose dialog contains multiple visible scheduler time inputs."
+            )
 
-    dialog = page.locator(
-        '[role="dialog"]:has(div[data-testid="tweetTextarea_0"])'
-    ).last
+        page_inputs = page.locator(selector)
+        visible_page_inputs = [
+            page_inputs.nth(index)
+            for index in range(page_inputs.count())
+            if page_inputs.nth(index).is_visible()
+        ]
+        if len(visible_page_inputs) == 1:
+            print(
+                "    ℹ️ Scheduler time input is outside the compose dialog; "
+                "using the visible page-level control."
+            )
+            return visible_page_inputs[0]
+        if len(visible_page_inputs) > 1:
+            raise RuntimeError(
+                "X exposes multiple visible scheduler time inputs on the page."
+            )
 
-    dialog.wait_for(
-        state="visible",
-        timeout=10000
+        if time.monotonic() >= deadline:
+            break
+        page.wait_for_timeout(250)
+
+    raise RuntimeError(
+        "X's scheduler time input did not become visible within "
+        f"{timeout_ms // 1000} seconds."
     )
+
+
+def _visible_matches(locator):
+    return [
+        locator.nth(index)
+        for index in range(locator.count())
+        if locator.nth(index).is_visible()
+    ]
+
+
+def _calendar_buttons(
+    compose_dialog, page, name, exact=False, log_page_fallback=False
+):
+    for scope in (compose_dialog, page):
+        buttons = scope.get_by_role("button", name=name, exact=exact)
+        visible_buttons = _visible_matches(buttons)
+        if visible_buttons:
+            if scope is page and log_page_fallback:
+                print(
+                    "    ℹ️ X calendar controls are outside the compose dialog; "
+                    "using visible page-level controls."
+                )
+            return visible_buttons
+    return []
+
+
+def set_schedule_picker_datetime(
+    compose_dialog, page, year, month, day, hour, minute
+):
+    """Set the calendar date and native time input using X's current labels."""
+
+    time_input = _wait_for_visible_time_input(compose_dialog, page)
+
+    month_pattern = "|".join(MONTH_NAMES.values())
+    month_headings = _calendar_buttons(
+        compose_dialog,
+        page,
+        re.compile(rf"^(?:{month_pattern})\s+\d{{4}}$"),
+        log_page_fallback=True,
+    )
+    if not month_headings:
+        raise RuntimeError("Could not find X calendar's month/year heading.")
+
+    month_heading = month_headings[0]
+    heading_text = month_heading.get_attribute("aria-label")
+    if not heading_text:
+        heading_text = month_heading.inner_text()
+    heading_text = re.sub(r"\s+", " ", heading_text or "").strip()
+    match = re.fullmatch(r"([A-Za-z]+)\s+(\d{4})", heading_text)
+    month_numbers = {name: number for number, name in MONTH_NAMES.items()}
+    if not match or match.group(1) not in month_numbers:
+        raise RuntimeError(
+            f"Could not read X calendar's current month from {heading_text!r}."
+        )
+
+    current_month = month_numbers[match.group(1)]
+    current_year = int(match.group(2))
+    month_delta = (year - current_year) * 12 + month - current_month
+    if abs(month_delta) > 24:
+        raise RuntimeError(
+            f"X calendar target is {abs(month_delta)} months away; "
+            "refusing to navigate more than 24 months."
+        )
+
+    navigation_name = "Next month" if month_delta > 0 else "Previous month"
+    for _ in range(abs(month_delta)):
+        navigation_buttons = _calendar_buttons(
+            compose_dialog, page, navigation_name, exact=True
+        )
+        if not navigation_buttons or not navigation_buttons[-1].is_enabled():
+            raise RuntimeError(
+                f"X calendar cannot navigate to {MONTH_NAMES[month]} {year}."
+            )
+        navigation_buttons[-1].click(timeout=5000)
+        page.wait_for_timeout(150)
+
+    date_label = (
+        f"{WEEKDAY_NAMES[datetime(year, month, day).weekday()]}, "
+        f"{MONTH_NAMES[month]} {day}, {year}"
+    )
+    date_buttons = _calendar_buttons(
+        compose_dialog, page, date_label, exact=True
+    )
+    enabled_date_buttons = [
+        button for button in date_buttons if button.is_enabled()
+    ]
+    if not enabled_date_buttons:
+        raise RuntimeError(
+            f"X calendar does not expose an enabled date button for {date_label}."
+        )
+    enabled_date_buttons[-1].click(timeout=5000)
+
+    expected_time = f"{hour:02d}:{minute:02d}"
+    time_input.fill(expected_time)
+    actual_time = time_input.input_value()
+    if actual_time != expected_time:
+        raise RuntimeError(
+            f"X did not accept the requested time: expected {expected_time}, "
+            f"got {actual_time!r}."
+        )
+
+    print(f"    ✅ Date selected: {date_label}")
+    print(f"    ✅ Time accepted: {actual_time}")
+
+
+def get_compose_dialog(page):
+    dialog = page.get_by_role("dialog", name=COMPOSE_DIALOG_NAME).last
+    dialog.wait_for(state="visible", timeout=10000)
 
     return dialog
 
-def dismiss_open_composer(page):
+
+def compose_dialogs(page):
+    return page.get_by_role("dialog", name=COMPOSE_DIALOG_NAME)
+
+
+def get_compose_textbox(dialog):
+    return dialog.get_by_role("textbox", name=COMPOSER_NAME).last
+
+
+def composer_value(composer):
+    return composer.evaluate(
+        "(el) => el.value || el.innerText || el.textContent || ''"
+    ).strip()
+
+
+def dismiss_open_composer(page, allow_discard=False):
     """
-    Close leftover compose / scheduler / discard dialogs so the next
-    post starts from a clean home timeline.
+    Close a composer created by this run, but never discard an existing draft.
     """
 
-    for _ in range(5):
-        try:
-            discard = page.locator(
-                '[data-testid="confirmationSheetConfirm"]'
-            )
-            if discard.count() > 0:
-                try:
-                    discard.first.click(timeout=1500)
-                    page.wait_for_timeout(300)
-                    continue
-                except Exception:
-                    pass
-
-            compose = page.locator(
-                '[role="dialog"]:has(div[data-testid="tweetTextarea_0"])'
-            )
-            confirm = page.get_by_test_id(
-                "scheduledConfirmationPrimaryAction"
-            )
-            if compose.count() == 0 and confirm.count() == 0:
-                return
-
-            page.keyboard.press("Escape")
-            page.wait_for_timeout(350)
-        except Exception:
-            return
-
-
-def click_scheduler_confirm(page):
-    """Click Confirm in the date/time popup (step 4 of the X flow)."""
-
-    confirm_button = page.get_by_test_id(
-        "scheduledConfirmationPrimaryAction"
-    )
-
-    deadline = time.time() + 10
-    while time.time() < deadline:
-        if confirm_button.count() > 0:
-            break
-        page.wait_for_timeout(200)
-    else:
+    compose = compose_dialogs(page)
+    if compose.count() and not allow_discard:
         raise RuntimeError(
-            "Confirm button (scheduledConfirmationPrimaryAction) not found"
+            "An X compose dialog is already open. Review or close it manually "
+            "before starting another post."
         )
 
-    # The wrapping dialog sometimes reports hidden; click anyway.
-    try:
-        confirm_button.click(timeout=5000)
-    except Exception:
-        try:
-            confirm_button.click(timeout=5000, force=True)
-        except Exception:
-            handle = confirm_button.element_handle()
-            if handle is None:
-                raise RuntimeError("Confirm button handle missing")
-            page.evaluate("(el) => el.click()", handle)
+    for _ in range(5):
+        discard = page.locator('[data-testid="confirmationSheetConfirm"]')
+        if discard.count() > 0:
+            if not allow_discard:
+                raise RuntimeError(
+                    "An X discard confirmation is open. Review it manually."
+                )
+            discard.first.click(timeout=1500)
+            page.wait_for_timeout(300)
+            continue
 
-    print("    ✅ Confirm clicked, draft is in scheduled state.")
+        compose = compose_dialogs(page)
+        confirm = page.get_by_test_id("scheduledConfirmationPrimaryAction")
+        time_input = page.locator(
+            'input[type="time"][aria-label="Enter a time"]'
+        )
+        if (
+            compose.count() == 0
+            and confirm.count() == 0
+            and time_input.count() == 0
+        ):
+            return
 
-    # Wait for the date popup to get out of the way so the compose
-    # dialog's Schedule button is the one we hit next.
-    deadline = time.time() + 8
+        if not allow_discard:
+            raise RuntimeError(
+                "An X scheduling dialog is already open. Review it manually "
+                "before starting another post."
+            )
+
+        page.keyboard.press("Escape")
+        page.wait_for_timeout(350)
+
+    if compose_dialogs(page).count():
+        raise RuntimeError("X did not close the compose dialog after discard.")
+
+
+def picker_schedule_button(page):
+    """Return the Schedule action currently shown in X's date/time popup."""
+
+    deadline = time.time() + 10
+    schedule_name = re.compile(r"^(?:Update\s+)?Schedule$", re.I)
     while time.time() < deadline:
-        try:
-            if confirm_button.count() == 0:
-                break
-            if not confirm_button.first.is_visible(timeout=400):
-                break
-        except Exception:
-            break
+        scopes = (compose_dialogs(page).last, page)
+        for scope_index, scope in enumerate(scopes):
+            candidates = scope.get_by_role("button", name=schedule_name)
+            visible_candidates = _visible_matches(candidates)
+            if not visible_candidates:
+                continue
+            if scope_index == 1:
+                if len(visible_candidates) > 1:
+                    raise RuntimeError(
+                        "X exposes multiple visible Schedule buttons outside "
+                        "the compose dialog; refusing to choose ambiguously."
+                    )
+                print(
+                    "    ℹ️ Picker Schedule button is outside the compose "
+                    "dialog; using the visible page-level control."
+                )
+            return visible_candidates[-1]
         page.wait_for_timeout(200)
+    raise RuntimeError(
+        "Could not find the Schedule button in X's date/time picker."
+    )
+
+
+def apply_scheduler_datetime(page):
+    """Click the picker action and detect whether X queued or staged the post."""
+
+    picker_button = picker_schedule_button(page)
+    if not picker_button.is_enabled():
+        raise RuntimeError("X's date/time picker Schedule button is disabled.")
+
+    picker_button.click(timeout=5000)
+    print("    ✅ Clicked Schedule in X's date/time picker.")
+
+    deadline = time.time() + 12
+    while time.time() < deadline:
+        compose = compose_dialogs(page)
+        if compose.filter(has_text="Will send").count() > 0:
+            print("    ✅ X returned to the scheduled composer.")
+            return "composer"
+        if compose.count() == 0:
+            print("    ✅ X closed the composer after the picker action.")
+            return "closed"
+        page.wait_for_timeout(250)
+
+    raise RuntimeError(
+        "X did not close the picker or show the scheduled-composer banner "
+        "after its Schedule action. Check X's Scheduled posts before retrying."
+    )
 
 
 def _banner_snippet(page):
@@ -221,14 +367,11 @@ def scheduled_compose(page):
     composer whose submit button is still a disabled 'Post'.
     """
 
-    with_banner = page.locator('[role="dialog"]').filter(
-        has=page.locator('[data-testid="tweetTextarea_0"]')
-    ).filter(has_text="Will send")
+    dialogs = compose_dialogs(page)
+    with_banner = dialogs.filter(has_text="Will send")
     if with_banner.count() > 0:
         return with_banner.last
-    return page.locator(
-        '[role="dialog"]:has(div[data-testid="tweetTextarea_0"])'
-    ).last
+    return dialogs.last
 
 
 def _button_info(btn):
@@ -268,18 +411,13 @@ def _final_schedule_locator(page):
     This is NOT tweetButtonInline — that one can stay in the DOM as a
     disabled 'Post' after the date is confirmed. The real control is
     the button whose visible text is 'Schedule', excluding the toolbar
-    calendar icon (scheduleOption).
+    button named 'Schedule post'.
     """
 
     compose = scheduled_compose(page)
-    loc = compose.locator(
-        'button:not([data-testid="scheduleOption"])'
-    ).filter(has_text=re.compile(r"^\s*Schedule\s*$", re.I))
-    if loc.count() > 0:
-        return loc
-    return page.locator(
-        '[role="dialog"] button:not([data-testid="scheduleOption"])'
-    ).filter(has_text=re.compile(r"^\s*Schedule\s*$", re.I))
+    return compose.get_by_role(
+        "button", name=re.compile(r"^\s*Schedule\s*$", re.I)
+    )
 
 
 def wait_for_enabled_final_schedule(page, timeout_ms=15000):
@@ -300,10 +438,7 @@ def wait_for_enabled_final_schedule(page, timeout_ms=15000):
             btn = loc.nth(i)
             info = _button_info(btn)
             infos.append(info)
-            text = (info.get("text") or "").strip().lower()
-            testid = info.get("testid") or ""
-            if testid == "scheduleOption":
-                continue
+            text = (info.get("text") or info.get("aria") or "").strip().lower()
             if text != "schedule" and not text.startswith("schedule"):
                 continue
             disabled = (
@@ -365,11 +500,8 @@ def _js_click(page, locator, description):
         return False
 
 
-def click_final_schedule(page, dry_run=False):
-    """
-    Step 5: click the compose-dialog Schedule button to actually queue
-    the post. Dry-run verifies the button is there, then discards.
-    """
+def click_final_schedule(page):
+    """Click the compose-dialog Schedule button to actually queue the post."""
 
     print("    🚀 Waiting for the final Schedule button...")
 
@@ -394,24 +526,16 @@ def click_final_schedule(page, dry_run=False):
             "waiting on the button itself"
         )
 
-    # Nudge React in case the submit control hasn't refreshed after Confirm.
+    # Nudge React in case the submit control hasn't refreshed after the picker.
     try:
-        scheduled_compose(page).locator(
-            'div[data-testid="tweetTextarea_0"]'
-        ).first.click(timeout=2000, force=True)
+        get_compose_textbox(scheduled_compose(page)).click(
+            timeout=2000, force=True
+        )
         page.wait_for_timeout(300)
     except Exception:
         pass
 
     final_button = wait_for_enabled_final_schedule(page)
-
-    if dry_run:
-        print(
-            "    🧪 DRY RUN — Schedule button is ready. "
-            "Not clicking, so the post is not queued."
-        )
-        dismiss_open_composer(page)
-        return True
 
     print("    🚀 Clicking the Schedule button to finalize...")
 
@@ -420,9 +544,7 @@ def click_final_schedule(page, dry_run=False):
 
     page.wait_for_timeout(800)
 
-    compose = page.locator(
-        '[role="dialog"]:has(div[data-testid="tweetTextarea_0"])'
-    )
+    compose = compose_dialogs(page)
     closed = False
     close_deadline = time.time() + 12
     while time.time() < close_deadline:
@@ -505,16 +627,7 @@ def schedule_post(
 
     print("    📝 Opening post composer...")
 
-    safe_click(
-        page,
-        page.locator(
-            'a[data-testid="SideNav_NewTweet_Button"]'
-        ),
-        timeout=15000,
-        description="new post button"
-    )
-
-    page.wait_for_timeout(1500)
+    page.goto("https://x.com/compose/post", wait_until="domcontentloaded")
 
     # -----------------------------------------
     # FIND ACTUAL COMPOSE POPUP
@@ -532,25 +645,14 @@ def schedule_post(
 
         print("    ✍️ Typing post text...")
 
-        composer = compose_dialog.locator(
-            'div[data-testid="tweetTextarea_0"]'
-        ).first
-
-        composer.wait_for(
-            state="visible",
-            timeout=10000
-        )
-
-        composer.click()
-
-        page.wait_for_timeout(300)
-
-        composer.fill("")
-
-        composer.type(
-            str(text),
-            delay=15
-        )
+        composer = get_compose_textbox(compose_dialog)
+        composer.wait_for(state="visible", timeout=10000)
+        if composer_value(composer):
+            raise RuntimeError(
+                "The X composer already contains text; refusing to overwrite "
+                "an existing draft."
+            )
+        composer.fill(str(text))
 
         page.wait_for_timeout(800)
 
@@ -610,9 +712,9 @@ def schedule_post(
     # layered element with a tooltip overlay, so we scroll it into view and
     # use force=True to bypass the overlay, then dispatch a native click as a
     # belt-and-suspenders fallback.
-    schedule_button = compose_dialog.locator(
-        'button[data-testid="scheduleOption"]'
-    ).first
+    schedule_button = compose_dialog.get_by_role(
+        "button", name="Schedule post", exact=True
+    ).last
 
     schedule_button.wait_for(
         state="visible",
@@ -719,40 +821,9 @@ def schedule_post(
     # before ever reaching the date picker. The diagnostic is now deferred
     # to the picker-not-opened branch below, where it's actually useful.)
 
-    # Verify the date/time popup actually opened. The Date group might be
-    # in the DOM but reported as hidden (Playwright vs X's a11y tree
-    # disagreement — see previous run log). So we DON'T wait for
-    # `state="visible"`. Just check if the locator resolves at all. If it
-    # does, the picker is open even if the visibility flag lies.
     page.wait_for_timeout(1500)
-    if page.locator('[role="group"][aria-label="Date"]').count() == 0:
-        print("    🔎 DEBUG — no [role=group][aria-label=Date] in DOM.")
-        print("    🔎 DEBUG — buttons inside the compose dialog:")
-        try:
-            for i, handle in enumerate(
-                compose_dialog.locator("button").element_handles()
-            ):
-                attrs = page.evaluate(
-                    """(el) => ({
-                        testid: el.getAttribute('data-testid'),
-                        aria:  el.getAttribute('aria-label'),
-                        text:  (el.innerText || '').slice(0, 40),
-                        role:  el.getAttribute('role'),
-                    })""",
-                    handle,
-                )
-                print(f"        [{i}] {attrs}")
-                if i >= 25:
-                    print("        ... (truncated)")
-                    break
-        except Exception as e:
-            print(f"        could not inspect: {e}")
-
-        raise RuntimeError(
-            "Clicked the schedule button but the Date/Time picker did not "
-            "open. The click likely landed on a non-compose scheduleOption. "
-            "Check that the compose dialog is the active element."
-        )
+    if page.get_by_text("View Scheduled Posts", exact=True).count() > 0:
+        print("    ✅ X schedule picker is open")
 
     # -----------------------------------------
     # FIND SCHEDULER POPUP
@@ -760,74 +831,12 @@ def schedule_post(
 
     print("    🔍 Waiting for X scheduler controls to appear...")
 
-    # X has used at least three different selector shapes for the date/time
-    # picker over the past year. Try them in order from most-specific to
-    # most-generic; the first one that resolves wins. We don't gate on
-    # visibility because the wrapping dialog sometimes reports as hidden
-    # even when the inputs are usable.
-    picker_candidates = [
-        ('[role="group"][aria-label="Date"]',
-         '[role="group"][aria-label="Time"]'),
-        ('[data-testid="scheduleDateInput"]',
-         '[data-testid="scheduleTimeInput"]'),
-        ('select[aria-label*="Month" i]',
-         'select[aria-label*="Hour" i]'),
-    ]
-
-    date_group = None
-    time_group = None
-    picker_kind = None
-    for d_sel, t_sel in picker_candidates:
-        d = page.locator(d_sel).first
-        t = page.locator(t_sel).first
-        if d.count() > 0 and t.count() > 0:
-            date_group = d
-            time_group = t
-            picker_kind = d_sel
-            break
-
-    if date_group is None:
-        # Diagnostic dump: tell us what X is *actually* rendering right now.
-        # Look for anything that smells like a date/time control.
-        print("    🔎 DEBUG — no known picker shape found. Dumping all selects/inputs:")
-        try:
-            for i, handle in enumerate(
-                page.locator("select, input").element_handles()
-            ):
-                attrs = page.evaluate(
-                    """(el) => ({
-                        tag: el.tagName,
-                        testid: el.getAttribute('data-testid'),
-                        aria:  el.getAttribute('aria-label'),
-                        name:  el.name,
-                        id:    el.id,
-                        type:  el.getAttribute('type'),
-                        placeholder: el.getAttribute('placeholder'),
-                    })""",
-                    handle,
-                )
-                print(f"        [{i}] {attrs}")
-                if i >= 40:
-                    print("        ... (truncated)")
-                    break
-        except Exception as e:
-            print(f"        could not inspect: {e}")
-        raise RuntimeError(
-            "Could not find X's date/time picker. "
-            "Share the dump above to update the selectors."
+    try:
+        set_schedule_picker_datetime(
+            compose_dialog, page, year, month, day, hour, minute
         )
-
-    print(f"    ✅ Found picker via: {picker_kind}")
-
-    # Find the wrapping dialog but don't wait for it to be visible — X
-    # sometimes leaves it as 'hidden' in the a11y tree while the contents
-    # are usable. We'll just use whichever dialog contains the date group.
-    scheduler_element = page.locator('div[role="dialog"]').filter(
-        has=date_group
-    ).first
-
-    if scheduler_element.count() == 0:
-        scheduler_element = page.get_by_role("dialog").last
+    except Exception as e:
+        raise RuntimeError(f"Could not set date/time: {e}") from e
 
     # -----------------------------------------
     # CONVERT TIME TO 12-HOUR FORMAT
@@ -842,128 +851,43 @@ def schedule_post(
     )
 
     print(
-        f"    ⏰ Setting schedule: "
+        f"    ⏰ Requested schedule: "
         f"{year}-{month:02d}-{day:02d} "
         f"{hour_12}:{minute:02d} {ampm}"
     )
 
     # -----------------------------------------
-    # SET DATE/TIME USING CURRENT X SELECTORS
-    # -----------------------------------------
-
-    try:
-        print("    🔧 Attempting to set date/time...")
-
-        # Verified selectors from a Playwright Inspector recording:
-        #   get_by_label("Day")              — day select
-        #   get_by_label("Month", exact=True)
-        #   get_by_label("Year")
-        #   get_by_label("Hour", exact=True)
-        #   get_by_label("Minute", exact=True)
-        #   get_by_label("AM/PM")
-        # All six accept a visible-text label and live inside the
-        # scheduler dialog (which is `scheduler_element` here).
-
-        scheduler_element.get_by_label("Day", exact=True).select_option(
-            label=str(day)
-        )
-        page.wait_for_timeout(300)
-
-        scheduler_element.get_by_label("Month", exact=True).select_option(
-            label=MONTH_NAMES[month]
-        )
-        page.wait_for_timeout(300)
-
-        scheduler_element.get_by_label("Year", exact=True).select_option(
-            label=str(year)
-        )
-        page.wait_for_timeout(300)
-
-        scheduler_element.get_by_label("Hour", exact=True).select_option(
-            label=str(hour_12)
-        )
-        page.wait_for_timeout(300)
-
-        scheduler_element.get_by_label("Minute", exact=True).select_option(
-            label=f"{minute:02d}"
-        )
-        page.wait_for_timeout(300)
-
-        scheduler_element.get_by_label("AM/PM", exact=True).select_option(
-            label=ampm
-        )
-        page.wait_for_timeout(500)
-
-        # Read the values back from the DOM. This is the only way to
-        # verify that X actually accepted our select_option calls.
-        # If any value mismatches what we asked for, we know the picker
-        # silently dropped our selection and that's why the final
-        # Schedule button stays disabled.
-        actual = {}
-        for label in ("Day", "Month", "Year", "Hour", "Minute", "AM/PM"):
-            try:
-                sel = scheduler_element.get_by_label(label, exact=True)
-                actual[label] = sel.evaluate(
-                    "(el) => el.options[el.selectedIndex]?.textContent?.trim()"
-                )
-            except Exception as e:
-                actual[label] = f"<read failed: {e}>"
-
-        print(
-            f"    🔎 Selects read back: "
-            f"Day={actual.get('Day')}, "
-            f"Month={actual.get('Month')}, "
-            f"Year={actual.get('Year')}, "
-            f"Hour={actual.get('Hour')}, "
-            f"Minute={actual.get('Minute')}, "
-            f"AM/PM={actual.get('AM/PM')}"
-        )
-
-        # Sanity: did the values stick? Bail out cleanly if any are wrong.
-        expected = {
-            "Day":    str(day),
-            "Month":  MONTH_NAMES[month],
-            "Year":   str(year),
-            "Hour":   str(hour_12),
-            "Minute": f"{minute:02d}",
-            "AM/PM":  ampm,
-        }
-        mismatches = {
-            k: (expected[k], actual.get(k))
-            for k in expected
-            if actual.get(k) != expected[k]
-        }
-        if mismatches:
-            for k, (want, got) in mismatches.items():
-                print(f"    ⚠️ {k}: expected {want!r}, got {got!r}")
-            raise RuntimeError(
-                "X did not accept one or more date/time values. "
-                "The picker may have a stale option label that doesn't "
-                "match what we sent. See the read-back above."
-            )
-
-        print("    ✅ Date/time set successfully")
-
-    except Exception as e:
-        raise RuntimeError(f"Could not set date/time: {e}")
-
-    # -----------------------------------------
     # CONFIRM DATE/TIME, THEN FINAL SCHEDULE
     # -----------------------------------------
 
-    print("    ✅ Confirming date and time...")
-    click_scheduler_confirm(page)
-    page.wait_for_timeout(800)
-
-    click_final_schedule(page, dry_run=dry_run)
-
     if dry_run:
+        picker_button = picker_schedule_button(page)
+        if not picker_button.is_enabled():
+            raise RuntimeError(
+                "X's date/time picker Schedule button is disabled."
+            )
+        print(
+            "    🧪 DRY RUN — date/time controls are ready. "
+            "Not clicking the picker Schedule button because X may queue "
+            "directly from this UI."
+        )
+        dismiss_open_composer(page, allow_discard=True)
         print(
             f"    🧪 DRY RUN — would queue for "
             f"{year}-{month:02d}-{day:02d} {hour_12}:{minute:02d} {ampm}"
         )
         print("=" * 60)
         return True
+
+    print("    ✅ Applying the selected date and time...")
+    picker_result = apply_scheduler_datetime(page)
+    if picker_result == "composer":
+        page.wait_for_timeout(500)
+        click_final_schedule(page)
+    elif picker_result != "closed":
+        raise RuntimeError(
+            f"Unexpected result from X's date/time picker: {picker_result!r}"
+        )
 
     print("    ✅ SUCCESSFULLY SCHEDULED")
     print(f"    📅 {year}-{month:02d}-{day:02d}")

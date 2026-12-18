@@ -35,6 +35,7 @@ xpost/
 ├── chrome_profile/          ← already exists from your first script
 ├── main.py
 ├── x_adapter.py
+├── linkedin_adapter.py
 ├── bluesky_adapter.py
 ├── csv_utils.py
 ├── stub_adapters.py
@@ -98,16 +99,24 @@ Open `main.py` in any text editor (Notepad, VS Code, etc.) and edit the
 `CONFIG` section near the top:
 
 ```python
-CSV_FILE = "posts.csv"
 X_PROFILE_DIR = "<your-project-path>/chrome_profile"
+LINKEDIN_PROFILE_DIR = "<your-project-path>/linkedin_profile"
 HEADLESS = False
 
-BLUESKY_HANDLE = "yourname.bsky.social"       # ← your actual handle
-BLUESKY_APP_PASSWORD = "xxxx-xxxx-xxxx-xxxx"  # ← paste the app password here
+BLUESKY_HANDLE = "yourhandle.bsky.social"    # replace with your handle
+BLUESKY_APP_PASSWORD = ""                     # paste the app password locally
+
+FACEBOOK_PROFILE_DIR = "facebook_profile"     # Business Suite Chrome profile
+FB_PAGE_ASSET_ID = ""                         # Page asset id in Meta Business Suite
+FB_PAGE_NAME = ""                             # exact Page name shown in the composer
+IG_ACCOUNT_NAME = ""                          # exact IG account name shown in the composer
 
 IMAGE_FOLDER = "images"
 IMAGE_PICK_MODE = "sequential"   # or "random"
 ```
+
+These Business Suite values are used by the EB Business Suite adapter for
+Facebook, Instagram, and combined `platform=both` posts.
 
 Save the file.
 
@@ -122,10 +131,13 @@ plain text). Each row is one post:
 |----------|------------------|---------------------------|------------|---------|
 | x        | 2026-09-05 09:00 | Good morning!             |            | pending |
 | x        | 2026-09-05 12:30 | Check this out            | auto       | pending |
-| bluesky  | 2026-09-05 09:15 | Morning post on Bluesky   |            | pending |
-| bluesky  | 2026-09-05 13:00 | With a photo              | auto       | pending |
+| linkedin | 2026-09-05 09:15 | Morning post on LinkedIn |            | pending |
+| facebook | 2026-09-05 13:00 | Business Suite post      | auto       | pending |
+| instagram| 2026-09-05 14:00 | IG only feed post        | auto       | pending |
+| both     | 2026-09-05 15:00 | Facebook + Instagram     | auto       | pending |
+| bluesky  | 2026-09-05 16:00 | Morning post on Bluesky |            | pending |
 
-- `platform`: `x` or `bluesky` for now.
+- `platform`: `x`, `linkedin`, `facebook`, `instagram`, `both`, or `bluesky`.
 - `datetime`: 24-hour format, `YYYY-MM-DD HH:MM`.
 - `caption`: leave blank for image-only.
 - `image_path`: blank = text-only, `auto` = pull the next image from your
@@ -138,6 +150,9 @@ Save as CSV (if using Excel: **File → Save As → CSV (Comma delimited)**).
 ---
 
 ## Step 8 — Dry-run test (do this before anything real)
+
+Each run lists the CSV files in the project folder and prompts you to choose
+which one to use. Only the selected CSV is processed.
 
 Back in Command Prompt:
 
@@ -154,20 +169,12 @@ prints:
 >>> Make sure you are logged in to X, then press Enter to start...
 ```
 
-Press **Enter**. The script then, for each X row: opens the compose box,
-types your caption, uploads the image (if `auto`/a path is set — you'll see
-the photo preview appear in the compose box), opens the schedule dialog, and
-fills in the month/day/year/hour/minute/AM-PM dropdowns automatically. It
-pauses with:
-
-```
-🧪 DRY RUN — would confirm & schedule for 2026-09-05 12:30 PM
->>> Press Enter to discard this draft and continue to next row...
-```
-
-Check the dropdowns show the correct date/time in the browser window, then
-press Enter — it discards the draft (nothing gets posted) and moves to the
-next row.
+Press **Enter**. For each X row, the script opens the compose box, types your
+caption, uploads the image if configured, and fills in the schedule controls.
+In dry-run mode, it verifies the date/time and picker action, does not click
+any **Schedule** button, and discards the draft. If an X row fails, the run
+stops at that first failure, saves an `error_row_<N>.png` screenshot, and
+leaves the browser open for inspection until you press Enter.
 
 **What you'll see for Bluesky rows:** no browser opens at all — it just
 prints in the terminal what it *would* post, e.g.:
@@ -189,9 +196,10 @@ Once the dry-run looks correct:
 python main.py
 ```
 
-For X: same flow as the dry-run, but this time it actually clicks **Confirm**
-and **Schedule** — X will post it at the time you set, no further action
-needed from you.
+For X: the dry-run sets and verifies the date/time but never clicks a
+**Schedule** button. A live run clicks the picker action and follows the
+resulting X UI; if the compose dialog returns with a **Will send on…** banner,
+it clicks the separate compose-dialog **Schedule** button.
 
 For Bluesky: any row whose time has already passed gets posted immediately
 via the API — no browser, no waiting.
@@ -227,6 +235,61 @@ re-run the script periodically so it catches posts as they become due:
 
 You don't need Task Scheduler for X — running `python main.py --platform x`
 once per batch is enough, since X handles the actual future posting for you.
+
+## Meta Business Suite modes: Facebook, Instagram, and both
+
+The EB Business Suite adapter is the browser-based scheduler used for Meta
+posts. It handles three destination modes:
+
+1. `facebook` — one post to Facebook only
+2. `instagram` — one post to Instagram only
+3. `both` — one single post to Facebook and Instagram together in the same
+   Business Suite composer
+
+Run them like this:
+
+```bash
+python main.py --platform facebook --dry-run
+python main.py --platform facebook
+
+python main.py --platform instagram --dry-run
+python main.py --platform instagram
+
+python main.py --platform both --dry-run
+python main.py --platform both
+```
+
+The default browser flow is the standard one for Meta Business Suite. If you
+want to be explicit, these are the same defaults:
+
+```bash
+python main.py --platform facebook --facebook-method browser
+python main.py --platform instagram --instagram-method browser
+python main.py --platform both --facebook-method browser
+```
+
+The script opens the Business Suite composer in your dedicated Chrome profile
+(`facebook_profile/`) and selects the destination(s) for the row. For a
+`platform=both` row, it targets both Facebook and Instagram in the same post.
+The row stays `pending` until it enters the ~29-day scheduling window, and it
+is re-run when the date is near enough to schedule.
+
+LinkedIn works the same way. Add rows with `platform` set to `linkedin`,
+then:
+
+```
+python main.py --platform linkedin --dry-run
+python main.py --platform linkedin
+```
+
+A separate Chromium window opens on the LinkedIn feed (profile folder
+`linkedin_profile`). Log in, press Enter. The script types the caption,
+attaches every image on that row, sets the clock, and clicks **Schedule**.
+
+`image_path` on a LinkedIn row can be blank, `auto`, `auto:4` (four images,
+one post), `images/a.jpg|images/b.jpg`, or a folder of images. The time
+must be 10 minutes to 3 months ahead. Use your personal profile for
+multi-image posts — a Company Page will not schedule those.
 
 ---
 

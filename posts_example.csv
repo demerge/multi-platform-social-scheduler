@@ -5,3 +5,10 @@ x,2026-09-05 18:00,,auto,pending
 x,2026-09-05 20:00,Using a specific image not from the folder,images/special_photo.jpg,pending
 bluesky,2026-09-05 09:15,Good morning from Bluesky - text only,,pending
 bluesky,2026-09-05 13:00,With an image this time,auto,pending
+facebook,2026-09-05 12:30,Same photo on the Facebook Page,auto,pending
+facebook,2026-09-05 18:00,Text-only Page update.,,pending
+instagram,2026-09-05 12:30,Same photo on Instagram (image required),auto,pending
+linkedin,2026-11-02 09:00,Text-only LinkedIn post.,,pending
+linkedin,2026-11-02 12:30,One image plus the caption.,auto,pending
+linkedin,2026-11-02 17:00,Several images in one post. auto:N pulls that many from images/.,auto:3,pending
+linkedin,2026-11-03 09:00,Named photos in order,images/one.jpg|images/two.jpg,pending

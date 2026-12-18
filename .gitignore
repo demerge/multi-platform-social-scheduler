@@ -1,9 +1,19 @@
 # Local data — never push these
 chrome_profile/
+facebook_profile/
+linkedin_profile/
+*_profile/
+facebook_error_row_*.png
 posts.csv
+posts*.csv
+!posts_example.csv
 run.log
 error_row_*.png
 output.txt
+*.log
+*.zip
+example-account*/
+images x/
 
 # Personal images; keep the folder itself
 images/*
